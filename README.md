@@ -1,7 +1,7 @@
 # WhatsApp Dropdown for Noctalia
 
 A small, keyboard-first WhatsApp client Noctalia v5. It runs a local Rust daemon that stays connected to WhatsApp Web, plus a Noctalia panel that lets you browse recent chats and reply without leaving the keyboard.
-
+![WhatsApp Noctalia dropdown demo](./demo.gif)
 ## Features
 
 - Floating Noctalia panel 
