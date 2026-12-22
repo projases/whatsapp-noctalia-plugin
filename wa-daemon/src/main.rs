@@ -13,6 +13,7 @@ use std::{
 };
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
+use zbus::zvariant::Value;
 
 const MAX_MESSAGES: usize = 20;
 
@@ -80,6 +81,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let Some(text) = ctx.message.text_content() else {
                         return;
                     };
+                    let text = text.to_string();
+                    let from_me = ctx.info.source.is_from_me;
 
                     let jid = ctx.info.source.chat.to_string();
                     let name = if ctx.info.push_name.is_empty() {
@@ -90,13 +93,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let msg = Message {
                         id: ctx.info.id.to_string(),
-                        from_me: ctx.info.source.is_from_me,
-                        text: text.to_string(),
+                        from_me,
+                        text: text.clone(),
                         ts: ctx.info.timestamp.as_secs().max(0) as u64,
                     };
 
                     let mut store = chats.write().await;
-                    append_message(&mut store, jid, Some(name), msg);
+                    append_message(&mut store, jid, Some(name.clone()), msg);
+                    drop(store);
+
+                    if !from_me {
+                        tokio::spawn(async move {
+                            notify_incoming(&name, &text).await;
+                        });
+                    }
                 }
             }
         })
@@ -202,6 +212,38 @@ async fn send_message(
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     println!("shutdown signal received");
+}
+
+async fn notify_incoming(name: &str, text: &str) {
+    let result = async {
+        let connection = zbus::Connection::session().await?;
+        let actions: Vec<&str> = Vec::new();
+        let hints: HashMap<&str, Value<'static>> = HashMap::new();
+        connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "WhatsApp",
+                    0u32,
+                    "",
+                    name,
+                    text,
+                    actions,
+                    hints,
+                    5000i32,
+                ),
+            )
+            .await?;
+        Ok::<_, zbus::Error>(())
+    }
+    .await;
+
+    if let Err(err) = result {
+        eprintln!("notification failed: {err}");
+    }
 }
 
 fn now_ts() -> u64 {
