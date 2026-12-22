@@ -67,6 +67,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_backend(SqliteStore::open("whatsapp.db").await?)
         .on_qr_code(|code, _timeout| async move {
             println!("Scan to pair (WhatsApp -> Linked Devices):\n{code}");
+            if let Ok(qr) = qrcode::QrCode::new(&code) {
+                use qrcode::render::unicode;
+                println!("{}", qr.render::<unicode::Dense1x2>().build());
+            }
         })
         .on_message({
             let chats = chats.clone();
@@ -92,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
 
                     let mut store = chats.write().await;
-                    append_message(&mut store, jid, name, msg);
+                    append_message(&mut store, jid, Some(name), msg);
                 }
             }
         })
@@ -162,15 +166,17 @@ async fn send_message(
         );
     };
 
-    let result = state.client.send_text(jid.clone(), req.text.clone()).await;
-    let Ok(sent) = result else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(SendResponse {
-                ok: false,
-                error: Some("send failed".into()),
-            }),
-        );
+    let sent = match state.client.send_text(jid.clone(), req.text.clone()).await {
+        Ok(sent) => sent,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(SendResponse {
+                    ok: false,
+                    error: Some(err.to_string()),
+                }),
+            );
+        }
     };
 
     let msg = Message {
@@ -181,9 +187,8 @@ async fn send_message(
     };
 
     let jid_str = sent.to.to_string();
-    let name = jid.user_base().to_string();
     let mut store = state.chats.write().await;
-    append_message(&mut store, jid_str, name, msg);
+    append_message(&mut store, jid_str, None, msg);
 
     (
         StatusCode::OK,
@@ -206,16 +211,23 @@ fn now_ts() -> u64 {
         .unwrap_or(0)
 }
 
-fn append_message(store: &mut HashMap<String, Chat>, jid: String, name: String, msg: Message) {
+fn append_message(store: &mut HashMap<String, Chat>, jid: String, name: Option<String>, msg: Message) {
     let ts = msg.ts;
+    let fallback = name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| jid.split('@').next().unwrap_or(&jid).to_string());
     let chat = store.entry(jid.clone()).or_insert_with(|| Chat {
         jid,
-        name: name.clone(),
+        name: fallback,
         last_ts: ts,
         messages: Vec::new(),
     });
 
-    if !name.is_empty() {
+    if let Some(name) = name
+        && !name.is_empty()
+    {
         chat.name = name;
     }
     chat.last_ts = chat.last_ts.max(ts);
