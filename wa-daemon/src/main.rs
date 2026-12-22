@@ -5,18 +5,23 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
 
-// --- domain types ---
+const MAX_MESSAGES: usize = 20;
 
 #[derive(Clone, Debug, Serialize)]
 struct Message {
-    id: String,        // message id (for dedupe later)
+    id: String,
     from_me: bool,
     text: String,
-    ts: u64,           // unix seconds
+    ts: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -24,7 +29,7 @@ struct Chat {
     jid: String,
     name: String,
     last_ts: u64,
-    messages: Vec<Message>, // capped (e.g. last 20)
+    messages: Vec<Message>,
 }
 
 type ChatStore = Arc<RwLock<HashMap<String, Chat>>>;
@@ -32,10 +37,8 @@ type ChatStore = Arc<RwLock<HashMap<String, Chat>>>;
 #[derive(Clone)]
 struct AppState {
     chats: ChatStore,
-    client: Arc<Client>, // handle to whatsapp-rust client for sending
+    client: Arc<Client>,
 }
-
-// --- api types ---
 
 #[derive(Deserialize)]
 struct SendRequest {
@@ -56,16 +59,10 @@ struct HealthResponse {
     chats: usize,
 }
 
-// --- entrypoint ---
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chats: ChatStore = Arc::new(RwLock::new(HashMap::new()));
 
-    // 1) Build WhatsApp bot/client
-    //    - SqliteStore::open("whatsapp.db")
-    //    - on_qr_code: print QR/link code for first pairing
-    //    - on_message: extract text + metadata, upsert chat, append message (cap N)
     let bot = Bot::builder()
         .with_backend(SqliteStore::open("whatsapp.db").await?)
         .on_qr_code(|code, _timeout| async move {
@@ -73,25 +70,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .on_message({
             let chats = chats.clone();
-            move |_ctx| {
-                let _chats = chats.clone();
+            move |ctx| {
+                let chats = chats.clone();
                 async move {
-                    // TODO: map incoming event -> Message { id, from_me, text, ts }
-                    // TODO: upsert Chat by jid, update name/last_ts, push msg, trim to N
+                    let Some(text) = ctx.message.text_content() else {
+                        return;
+                    };
+
+                    let jid = ctx.info.source.chat.to_string();
+                    let name = if ctx.info.push_name.is_empty() {
+                        ctx.info.source.chat.user_base().to_string()
+                    } else {
+                        ctx.info.push_name.to_string()
+                    };
+
+                    let msg = Message {
+                        id: ctx.info.id.to_string(),
+                        from_me: ctx.info.source.is_from_me,
+                        text: text.to_string(),
+                        ts: ctx.info.timestamp.as_secs().max(0) as u64,
+                    };
+
+                    let mut store = chats.write().await;
+                    append_message(&mut store, jid, name, msg);
                 }
             }
         })
         .build()
         .await?;
 
-    // 2) Spawn bot and capture client handle for sends
     let handle = bot.spawn();
     let state = AppState {
         chats,
         client: handle.client(),
     };
 
-    // 3) HTTP API (localhost only)
     let app = Router::new()
         .route("/health", get(get_health))
         .route("/chats", get(get_chats))
@@ -106,12 +119,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
-    // 4) Graceful shutdown
-    handle.shutdown().await;
+    let _ = handle.shutdown().await;
     Ok(())
 }
-
-// --- handlers ---
 
 async fn get_health(State(state): State<AppState>) -> Json<HealthResponse> {
     let chats = state.chats.read().await;
@@ -123,7 +133,6 @@ async fn get_health(State(state): State<AppState>) -> Json<HealthResponse> {
 
 async fn get_chats(State(state): State<AppState>) -> Json<Vec<Chat>> {
     let store = state.chats.read().await;
-    // TODO: collect + sort by last_ts desc (map iteration order is random)
     let mut items: Vec<Chat> = store.values().cloned().collect();
     items.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
     Json(items)
@@ -133,31 +142,86 @@ async fn send_message(
     State(state): State<AppState>,
     Json(req): Json<SendRequest>,
 ) -> (StatusCode, Json<SendResponse>) {
-    // TODO: validate req (non-empty text, parse jid)
-    // TODO: build wa::Message and send via state.client.send_message(jid, msg)
-    // TODO: on success append echoed outgoing Message to store; return ok/error
-    let _ = (state, req);
+    if req.text.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(SendResponse {
+                ok: false,
+                error: Some("empty text".into()),
+            }),
+        );
+    }
+
+    let Ok(jid) = req.jid.parse::<Jid>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(SendResponse {
+                ok: false,
+                error: Some("invalid jid".into()),
+            }),
+        );
+    };
+
+    let result = state.client.send_text(jid.clone(), req.text.clone()).await;
+    let Ok(sent) = result else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(SendResponse {
+                ok: false,
+                error: Some("send failed".into()),
+            }),
+        );
+    };
+
+    let msg = Message {
+        id: sent.message_id.to_string(),
+        from_me: true,
+        text: req.text,
+        ts: now_ts(),
+    };
+
+    let jid_str = sent.to.to_string();
+    let name = jid.user_base().to_string();
+    let mut store = state.chats.write().await;
+    append_message(&mut store, jid_str, name, msg);
+
     (
-        StatusCode::NOT_IMPLEMENTED,
+        StatusCode::OK,
         Json(SendResponse {
-            ok: false,
-            error: Some("not implemented".into()),
+            ok: true,
+            error: None,
         }),
     )
 }
-
-// --- helpers ---
 
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     println!("shutdown signal received");
 }
 
-fn _now_ts() -> u64 {
-    // TODO: SystemTime::now().duration_since(UNIX_EPOCH).as_secs()
-    0
+fn now_ts() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
-fn _append_message(_store: &mut HashMap<String, Chat>, _chat: Chat, _msg: Message) {
-    // TODO: insert/update chat, push msg, trim to max N (e.g. 20)
+fn append_message(store: &mut HashMap<String, Chat>, jid: String, name: String, msg: Message) {
+    let ts = msg.ts;
+    let chat = store.entry(jid.clone()).or_insert_with(|| Chat {
+        jid,
+        name: name.clone(),
+        last_ts: ts,
+        messages: Vec::new(),
+    });
+
+    if !name.is_empty() {
+        chat.name = name;
+    }
+    chat.last_ts = chat.last_ts.max(ts);
+    chat.messages.push(msg);
+    if chat.messages.len() > MAX_MESSAGES {
+        let excess = chat.messages.len() - MAX_MESSAGES;
+        chat.messages.drain(0..excess);
+    }
 }
