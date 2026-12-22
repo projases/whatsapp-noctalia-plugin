@@ -1,0 +1,16 @@
+id = "me/whatsapp"
+name = "WhatsApp"
+version = "0.1.0"
+plugin_api = 43
+author = "me"
+description = "Keyboard-first WhatsApp chat dropdown backed by a local daemon."
+
+[[panel]]
+id = "chats"
+entry = "panel.luau"
+width = 440
+height = 480
+placement = "floating"
+position = "center"
+keyboard_focus = "exclusive"
+capture_keys = ["up", "down", "return", "j", "k", "l", "ctrl+h", "ctrl+r"]

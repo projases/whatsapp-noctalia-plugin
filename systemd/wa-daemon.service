@@ -1,0 +1,17 @@
+[Unit]
+Description=WhatsApp local HTTP daemon for Noctalia
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/wa-daemon/wa-daemon
+WorkingDirectory=%h/.local/share/wa-daemon
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/wa-daemon
+
+[Install]
+WantedBy=default.target
