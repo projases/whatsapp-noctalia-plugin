@@ -1,8 +1,13 @@
-# WhatsApp Dropdown for Noctalia
+# WhatsApp panel for Noctalia
 
-A small, keyboard-first WhatsApp client Noctalia v5. It runs a local Rust daemon that stays connected to WhatsApp Web, plus a Noctalia panel that lets you browse recent chats and reply without leaving the keyboard.
-<!-- ![WhatsApp Noctalia dropdown demo](./demo.gif) -->
-<img src="./demo.gif" width="500" alt="WhatsApp Noctalia dropdown demo" />
+A small, keyboard-driven WhatsApp client for Noctalia v5. 
+
+It runs a local Rust daemon that stays connected to WhatsApp Web, plus a Noctalia panel that lets you browse recent chats and reply without leaving the keyboard. 
+
+<p align="center">
+  <img src="assets/demo.gif" width="500" alt="WhatsApp Noctalia dropdown demo" />
+</p>
+
 ## Features
 
 - Floating Noctalia panel 
@@ -53,6 +58,7 @@ Open WhatsApp on your phone, go to **Linked Devices**, scan the QR code printed 
 The session database is stored at `~/.local/share/wa-daemon/whatsapp.db`. Keep it private (`chmod 600 whatsapp.db*`).
 
 ### 3. Install the systemd user service
+
 
 ```sh
 mkdir -p ~/.config/systemd/user

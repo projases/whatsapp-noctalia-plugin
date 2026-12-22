@@ -83,12 +83,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let text = text.to_string();
                     let from_me = ctx.info.source.is_from_me;
+                    let is_group = ctx.info.source.is_group;
+                    let chat_jid = ctx.info.source.chat.clone();
+                    let jid = chat_jid.to_string();
 
-                    let jid = ctx.info.source.chat.to_string();
-                    let name = if ctx.info.push_name.is_empty() {
-                        ctx.info.source.chat.user_base().to_string()
+                    let has_push_name = !from_me && !is_group && !ctx.info.push_name.is_empty();
+                    let resolved_name = if has_push_name {
+                        Some(ctx.info.push_name.to_string())
+                    } else if is_group {
+                        None
                     } else {
-                        ctx.info.push_name.to_string()
+                        let mut phone = None;
+                        for candidate in [
+                            ctx.info.source.sender_alt.as_ref(),
+                            ctx.info.source.recipient_alt.as_ref(),
+                            ctx.info.source.recipient.as_ref(),
+                            Some(&ctx.info.source.sender),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            if let Some(number) = pn_user(candidate) {
+                                phone = Some(number);
+                                break;
+                            }
+                        }
+                        match phone {
+                            Some(number) => Some(number),
+                            None => resolve_lid_phone(&ctx.client, &chat_jid).await,
+                        }
                     };
 
                     let msg = Message {
@@ -99,7 +122,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
 
                     let mut store = chats.write().await;
-                    append_message(&mut store, jid, Some(name.clone()), msg);
+                    append_message(&mut store, jid.clone(), resolved_name, has_push_name, msg);
+                    let name = store
+                        .get(&jid)
+                        .map(|chat| chat.name.clone())
+                        .unwrap_or_else(|| "Unknown".to_string());
                     drop(store);
 
                     if !from_me {
@@ -196,9 +223,14 @@ async fn send_message(
         ts: now_ts(),
     };
 
+    let mut name = resolve_lid_phone(&state.client, &sent.to).await;
+    if name.is_none() {
+        name = resolve_lid_phone(&state.client, &jid).await;
+    }
+
     let jid_str = sent.to.to_string();
     let mut store = state.chats.write().await;
-    append_message(&mut store, jid_str, None, msg);
+    append_message(&mut store, jid_str, name, false, msg);
 
     (
         StatusCode::OK,
@@ -246,6 +278,27 @@ async fn notify_incoming(name: &str, text: &str) {
     }
 }
 
+fn pn_user(jid: &Jid) -> Option<String> {
+    jid.is_pn().then(|| jid.user_base().to_string())
+}
+
+async fn resolve_lid_phone(client: &Client, jid: &Jid) -> Option<String> {
+    if let Some(phone) = pn_user(jid) {
+        return Some(phone);
+    }
+    if !jid.is_lid() {
+        return None;
+    }
+    match client.get_lid_pn_entry(jid).await {
+        Ok(Some(entry)) => Some(entry.phone_number.to_string()),
+        Ok(None) => None,
+        Err(err) => {
+            eprintln!("lid/pn lookup failed for {jid}: {err}");
+            None
+        }
+    }
+}
+
 fn now_ts() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -253,24 +306,32 @@ fn now_ts() -> u64 {
         .unwrap_or(0)
 }
 
-fn append_message(store: &mut HashMap<String, Chat>, jid: String, name: Option<String>, msg: Message) {
+fn append_message(
+    store: &mut HashMap<String, Chat>,
+    jid: String,
+    name: Option<String>,
+    overwrite_name: bool,
+    msg: Message,
+) {
     let ts = msg.ts;
-    let fallback = name
+    let jid_user = jid.split('@').next().unwrap_or(&jid).to_string();
+    let initial_name = name
         .as_deref()
         .filter(|n| !n.is_empty())
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| jid.split('@').next().unwrap_or(&jid).to_string());
+        .unwrap_or("Unknown")
+        .to_string();
     let chat = store.entry(jid.clone()).or_insert_with(|| Chat {
         jid,
-        name: fallback,
+        name: initial_name,
         last_ts: ts,
         messages: Vec::new(),
     });
 
-    if let Some(name) = name
-        && !name.is_empty()
-    {
-        chat.name = name;
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        let is_placeholder = chat.name.is_empty() || chat.name == "Unknown" || chat.name == jid_user;
+        if overwrite_name || is_placeholder {
+            chat.name = name;
+        }
     }
     chat.last_ts = chat.last_ts.max(ts);
     chat.messages.push(msg);
