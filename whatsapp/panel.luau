@@ -12,6 +12,8 @@ local scrollRev = 0
 local status = ""
 local busy = false
 local open = false
+local refreshing = false
+local lastThreadMsgId = nil
 
 local function pressedTrue(pressed)
     return pressed == true or pressed == "true"
@@ -58,6 +60,14 @@ local function preview(chat)
         return ""
     end
     return oneLine(messages[#messages].text, 64)
+end
+
+local function lastMessageId(chat)
+    local messages = chat and chat.messages
+    if type(messages) ~= "table" or #messages == 0 then
+        return nil
+    end
+    return messages[#messages].id
 end
 
 local function timeLabel(ts)
@@ -294,44 +304,69 @@ local function render()
 end
 
 function fetchChats()
+    if refreshing then
+        return
+    end
+    refreshing = true
     local accepted = noctalia.http({
         url = BASE .. "/chats",
         method = "GET",
         headers = { "Accept: application/json" },
     }, function(res)
+        refreshing = false
         if not open then
             return
         end
         if not res.ok or res.status ~= 200 then
-            status = "daemon unreachable (HTTP " .. tostring(res.status or 0) .. ")"
-            chats = {}
+            if not busy then
+                status = "daemon unreachable (HTTP " .. tostring(res.status or 0) .. ")"
+            end
             render()
             return
         end
         local decoded, err = noctalia.json.decode(res.body or "")
         if type(decoded) ~= "table" then
-            status = "bad response: " .. tostring(err or "invalid JSON")
+            if not busy then
+                status = "bad response: " .. tostring(err or "invalid JSON")
+            end
             render()
             return
         end
+        local current = chats[selected]
+        local selectedJid = current and current.jid or nil
         chats = decoded
-        status = ""
+        if not busy then
+            status = ""
+        end
         if view == "thread" then
-            local idx = findChat(activeJid)
-            if idx then
+            local idx, chat = findChat(activeJid)
+            if idx and chat then
                 selected = idx
-                scrollRev = scrollRev + 1
+                local lastId = lastMessageId(chat)
+                if lastId ~= lastThreadMsgId then
+                    lastThreadMsgId = lastId
+                    scrollRev = scrollRev + 1
+                end
             else
                 view = "list"
                 activeJid = nil
+                lastThreadMsgId = nil
             end
         else
-            selected = clampIndex(selected)
+            local idx = findChat(selectedJid)
+            if idx then
+                selected = idx
+            else
+                selected = clampIndex(selected)
+            end
         end
         render()
     end)
     if not accepted then
-        status = "HTTP request failed"
+        refreshing = false
+        if not busy then
+            status = "HTTP request failed"
+        end
         render()
     end
 end
@@ -387,6 +422,7 @@ function openSelected()
     view = "thread"
     draft = ""
     composerGen = composerGen + 1
+    lastThreadMsgId = lastMessageId(chat)
     scrollRev = scrollRev + 1
     status = ""
     render()
@@ -396,6 +432,7 @@ function backToList()
     local previous = activeJid
     view = "list"
     activeJid = nil
+    lastThreadMsgId = nil
     draft = ""
     status = ""
     local idx = findChat(previous)
@@ -440,13 +477,21 @@ function onKey(chord, pressed)
     end
 end
 
+function update()
+    if open then
+        fetchChats()
+    end
+end
+
 function onOpen(context)
     open = true
     view = "list"
     activeJid = nil
+    lastThreadMsgId = nil
     draft = ""
     status = ""
     selected = clampIndex(selected)
+    panel.setWantsSecondTicks(true)
     fetchChats()
 end
 
