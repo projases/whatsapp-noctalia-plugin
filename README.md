@@ -17,6 +17,7 @@ It runs a local Rust daemon that stays connected to WhatsApp Web, plus a Noctali
 - Auto-refreshes chats every second while the panel is open.
 - Buffers the latest 20 messages per chat in memory.
 - Sends desktop notifications for incoming text messages.
+- Keeps phone notifications working by suppressing automatic online presence.
 - Keeps the WhatsApp session in SQLite, so pairing survives daemon restarts.
 - Text-only, localhost-only, no cloud service.
 
