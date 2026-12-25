@@ -13,4 +13,4 @@ height = 480
 placement = "floating"
 position = "center"
 keyboard_focus = "exclusive"
-capture_keys = ["up", "down", "return", "j", "k", "l", "ctrl+h", "ctrl+r"]
+capture_keys = ["up", "down", "return", "j", "k", "l", "ctrl+j", "ctrl+k", "ctrl+h", "ctrl+r"]

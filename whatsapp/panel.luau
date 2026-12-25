@@ -14,6 +14,8 @@ local busy = false
 local open = false
 local refreshing = false
 local lastThreadMsgId = nil
+local selectedMsg = 1
+local threadStickBottom = true
 
 local function pressedTrue(pressed)
     return pressed == true or pressed == "true"
@@ -135,7 +137,7 @@ local function render()
         if view == "list" then
             footerText = "j/k chats   l/↵ open   Ctrl+R refresh   Esc close"
         else
-            footerText = "Ctrl+H back   ↵ send   Ctrl+R refresh   Esc close"
+            footerText = "Ctrl+H back   Ctrl+K/J scroll   ↵ send   Esc close"
         end
     end
     local footer = ui.row({ paddingH = 12, paddingV = 6 }, {
@@ -193,17 +195,22 @@ local function render()
             }))
         end
 
+        local scrollOpts = {
+            flexGrow = 1,
+            paddingH = 8,
+            paddingV = 6,
+            gap = 6,
+            revealKey = "msg-" .. selectedMsg,
+        }
+        if threadStickBottom then
+            scrollOpts.stickToBottom = true
+            scrollOpts.scrollToBottomRev = scrollRev
+        end
+
         panel.render(ui.column({ flexGrow = 1, gap = 4 }, {
             header,
             divider,
-            ui.scroll({
-                flexGrow = 1,
-                paddingH = 8,
-                paddingV = 6,
-                gap = 6,
-                stickToBottom = true,
-                scrollToBottomRev = scrollRev,
-            }, rows),
+            ui.scroll(scrollOpts, rows),
             ui.row({
                 paddingH = 8,
                 paddingV = 6,
@@ -342,10 +349,18 @@ function fetchChats()
             local idx, chat = findChat(activeJid)
             if idx and chat then
                 selected = idx
+                local count = #(chat.messages or {})
+                if threadStickBottom then
+                    selectedMsg = math.max(1, count)
+                else
+                    selectedMsg = math.clamp(selectedMsg, 1, math.max(1, count))
+                end
                 local lastId = lastMessageId(chat)
                 if lastId ~= lastThreadMsgId then
                     lastThreadMsgId = lastId
-                    scrollRev = scrollRev + 1
+                    if threadStickBottom then
+                        scrollRev = scrollRev + 1
+                    end
                 end
             else
                 view = "list"
@@ -423,6 +438,8 @@ function openSelected()
     draft = ""
     composerGen = composerGen + 1
     lastThreadMsgId = lastMessageId(chat)
+    selectedMsg = math.max(1, #(chat.messages or {}))
+    threadStickBottom = true
     scrollRev = scrollRev + 1
     status = ""
     render()
@@ -433,6 +450,7 @@ function backToList()
     view = "list"
     activeJid = nil
     lastThreadMsgId = nil
+    threadStickBottom = true
     draft = ""
     status = ""
     local idx = findChat(previous)
@@ -473,6 +491,22 @@ function onKey(chord, pressed)
             backToList()
         elseif chord == "return" then
             sendMessage(draft)
+        elseif chord == "ctrl+k" or chord == "ctrl+j" then
+            local _, chat = findChat(activeJid)
+            local count = #(chat and chat.messages or {})
+            if count > 0 then
+                local nextIndex = selectedMsg
+                if chord == "ctrl+k" then
+                    nextIndex = math.max(1, selectedMsg - 1)
+                else
+                    nextIndex = math.min(count, selectedMsg + 1)
+                end
+                if nextIndex ~= selectedMsg or threadStickBottom ~= (nextIndex == count) then
+                    selectedMsg = nextIndex
+                    threadStickBottom = nextIndex == count
+                    render()
+                end
+            end
         end
     end
 end

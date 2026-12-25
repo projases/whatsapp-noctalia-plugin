@@ -16,6 +16,7 @@ use whatsapp_rust::prelude::*;
 use zbus::zvariant::Value;
 
 const MAX_MESSAGES: usize = 20;
+const DB_PATH: &str = "whatsapp.db";
 
 #[derive(Clone, Debug, Serialize)]
 struct Message {
@@ -65,13 +66,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chats: ChatStore = Arc::new(RwLock::new(HashMap::new()));
 
     let bot = Bot::builder()
-        .with_backend(SqliteStore::open("whatsapp.db").await?)
+        .with_backend(SqliteStore::open(DB_PATH).await?)
         .on_qr_code(|code, _timeout| async move {
             println!("Scan to pair (WhatsApp -> Linked Devices):\n{code}");
             if let Ok(qr) = qrcode::QrCode::new(&code) {
                 use qrcode::render::unicode;
                 println!("{}", qr.render::<unicode::Dense1x2>().build());
             }
+        })
+        .on_logged_out(|_info| async move {
+            eprintln!("logged out; clearing session so the next start can pair again");
+            for suffix in ["", "-wal", "-shm"] {
+                let path = format!("{DB_PATH}{suffix}");
+                if let Err(err) = std::fs::remove_file(&path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("failed to remove {path}: {err}");
+                }
+            }
+            std::process::exit(1);
         })
         .on_message({
             let chats = chats.clone();
