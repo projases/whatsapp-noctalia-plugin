@@ -4,7 +4,9 @@ A small, keyboard-driven WhatsApp client for Noctalia v5.
 
 It runs a local Rust daemon that stays connected to WhatsApp Web, plus a Noctalia panel that lets you browse recent chats and reply without leaving the keyboard. 
 
-  <img src="assets/demo.gif" width="500" alt="WhatsApp Noctalia dropdown demo" />
+<p align="center">
+  <img src="./demo.gif" width="500" alt="WhatsApp Noctalia dropdown demo" />
+</p>
 
 ## Features
 
@@ -54,14 +56,6 @@ cd ~/.local/share/wa-daemon
 Open WhatsApp on your phone, go to **Linked Devices**, scan the QR code printed in the terminal, then stop the daemon with `Ctrl+C`.
 
 The session database is stored at `~/.local/share/wa-daemon/whatsapp.db`. Keep it private (`chmod 600 whatsapp.db*`).
-
-If the device is unlinked from the phone, the daemon clears the session and exits so systemd can restart it for pairing. View the rotating QR code with:
-
-```sh
-journalctl --user -u wa-daemon.service -f
-```
-
-Do not run a second `wa-daemon` manually while `wa-daemon.service` is active; both try to bind `127.0.0.1:8080`.
 
 ### 3. Install the systemd user service
 
